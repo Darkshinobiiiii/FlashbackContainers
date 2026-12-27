@@ -19,3 +19,18 @@ accessible field net/minecraft/client/gui/screens/inventory/MerchantScreen scrol
 
 # Numeric fields of a menu: furnace progress, brewing time, enchantment costs, anvil cost...
 accessible field net/minecraft/world/inventory/AbstractContainerMenu dataSlots Ljava/util/List;
+
+# Cursor shape asked for by the drawn screen (text field, button...), restored right after
+accessible field net/minecraft/client/gui/GuiGraphicsExtractor pendingCursor Lcom/mojang/blaze3d/platform/cursor/CursorType;
+
+# Stonecutter: the recipe list comes from the recording, not from the replay server
+accessible field net/minecraft/world/inventory/StonecutterMenu recipesForInput Lnet/minecraft/world/item/crafting/SelectableRecipe$SingleInputSet;
+accessible field net/minecraft/client/gui/screens/inventory/StonecutterScreen scrollOffs F
+accessible field net/minecraft/client/gui/screens/inventory/StonecutterScreen startIndex I
+
+# Creative inventory: selected tab, scroll position, search text
+accessible field net/minecraft/client/gui/screens/inventory/CreativeModeInventoryScreen selectedTab Lnet/minecraft/world/item/CreativeModeTab;
+accessible field net/minecraft/client/gui/screens/inventory/CreativeModeInventoryScreen scrollOffs F
+accessible field net/minecraft/client/gui/screens/inventory/CreativeModeInventoryScreen searchBox Lnet/minecraft/client/gui/components/EditBox;
+accessible field net/minecraft/client/gui/screens/inventory/CreativeModeInventoryScreen listener Lnet/minecraft/client/gui/screens/inventory/CreativeInventoryListener;
+accessible method net/minecraft/client/gui/screens/inventory/CreativeModeInventoryScreen selectTab (Lnet/minecraft/world/item/CreativeModeTab;)V

@@ -28,6 +28,7 @@ public class ActionContainerState implements Action {
         // Flashback throws if an action leaves unread bytes
         if (buf.readableBytes() > 0) buf.skipBytes(buf.readableBytes());
 
+        PlaybackState.markRecorded(replayServer);
         PlaybackState.set(state, replayServer.getLocalPlayerId(), !replayServer.fastForwarding);
     }
 }

@@ -1,7 +1,9 @@
 package me.dinaster85.flashbackcontainers;
 
 import com.mojang.authlib.GameProfile;
+import com.mojang.blaze3d.platform.cursor.CursorType;
 import com.moulberry.flashback.Flashback;
+import com.moulberry.flashback.povstate.CursorSprites;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -9,11 +11,16 @@ import net.minecraft.client.gui.screens.MenuScreens;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.BeaconScreen;
-import net.minecraft.client.gui.screens.inventory.MerchantScreen;
-import net.minecraft.world.inventory.MerchantMenu;
-import net.minecraft.client.gui.screens.inventory.SmithingScreen;
+import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
+import net.minecraft.client.gui.screens.inventory.HorseInventoryScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.client.gui.screens.inventory.LecternScreen;
+import net.minecraft.client.gui.screens.inventory.MerchantScreen;
+import net.minecraft.client.gui.screens.inventory.NautilusInventoryScreen;
+import net.minecraft.client.gui.screens.inventory.SmithingScreen;
+import net.minecraft.client.gui.screens.inventory.StonecutterScreen;
 import net.minecraft.client.player.RemotePlayer;
+import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.Entity;
@@ -22,11 +29,18 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.MenuType;
+import net.minecraft.world.inventory.MerchantMenu;
+import net.minecraft.world.inventory.StonecutterMenu;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.SelectableRecipe;
+import net.minecraft.world.item.crafting.StonecutterRecipe;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -36,7 +50,8 @@ public class PhantomContainerRenderer {
 
     private static final int NO_MOUSE = -1000; // far off screen: no highlight, no tooltip
 
-    private static AbstractContainerScreen<?> screen;
+    private static Screen screen; // a container screen, the lectern or the creative inventory
+    private static AbstractContainerMenu menu;
     private static ContainerState screenState;
     private static ContainerState appliedState;
     private static long appliedVersion = -1;
@@ -46,8 +61,8 @@ public class PhantomContainerRenderer {
     private static final Set<Identifier> brokenMenuTypes = new HashSet<>();
 
     private static long ticks = 0; // only counts while the replay is playing, used for animations
-    private static PlaybackState.Mouse lastMouse;
     private static List<ActionContainerMouse.Point> mousePath; // mouse during the current tick
+    private static long mouseJump;
 
     private static boolean rendering = false;
     private static boolean mouseShown = false;
@@ -68,23 +83,30 @@ public class PhantomContainerRenderer {
         }
 
         // The replay server sets the mouse on its own ticks, which are out of phase with the
-        // client's partial tick. Taking it here, like Flashback does for the player, keeps it from shaking.
-        PlaybackState.Mouse latest = PlaybackState.getMouse();
-        if (latest == null) {
+        // client's. Exactly one of its ticks is taken per client tick, so the cursor moves evenly.
+        if (!PlaybackState.hasMouse()) {
             mousePath = null;
-        } else if (latest == lastMouse || mousePath == null || lastMouse.jumpId() != latest.jumpId()) {
-            // nothing new this tick, or a seek: stand still at the last point
-            ActionContainerMouse.Point end = latest == lastMouse && mousePath != null ? mousePath.getLast() : latest.points().getLast();
-            mousePath = List.of(end, end);
-        } else if (latest.points().size() == 1) {
-            // replays from 0.2.0 - 0.3.0 have one point per tick
-            mousePath = List.of(mousePath.getLast(), latest.points().getFirst());
-        } else if (Flashback.getConfig().advanced.disableIncreasedFirstPersonUpdates) {
-            mousePath = List.of(latest.points().getFirst(), latest.points().getLast());
-        } else {
-            mousePath = latest.points();
+            return;
         }
-        lastMouse = latest;
+        PlaybackState.Mouse next = PlaybackState.nextMouse();
+        if (next == null) {
+            // nothing new: stand still at the last point
+            if (mousePath != null) mousePath = List.of(mousePath.getLast(), mousePath.getLast());
+            return;
+        }
+
+        if (mousePath == null || mouseJump != next.jumpId()) {
+            // first point or a seek: don't glide there from somewhere else
+            mousePath = List.of(next.points().getLast(), next.points().getLast());
+        } else if (next.points().size() == 1) {
+            // replays from 0.2.0 - 0.3.0 have one point per tick
+            mousePath = List.of(mousePath.getLast(), next.points().getFirst());
+        } else if (Flashback.getConfig().advanced.disableIncreasedFirstPersonUpdates) {
+            mousePath = List.of(next.points().getFirst(), next.points().getLast());
+        } else {
+            mousePath = next.points();
+        }
+        mouseJump = next.jumpId();
     }
 
     private static ActionContainerMouse.Point mouseAt(float partialTick) {
@@ -96,6 +118,30 @@ public class PhantomContainerRenderer {
         ActionContainerMouse.Point to = mousePath.get(index + 1);
         float t = amount - index;
         return new ActionContainerMouse.Point(from.x() + (to.x() - from.x()) * t, from.y() + (to.y() - from.y()) * t);
+    }
+
+    // Flashback 0.50 draws recorded containers too. In a replay recorded with this addon ours replaces
+    // theirs, otherwise both would be on screen with two cursors. Horse and nautilus inventories,
+    // chat and the death screen stay Flashback's, and so does everything in other replays.
+    public static boolean replacesFlashbackScreen(Screen flashbackScreen) {
+        if (!(flashbackScreen instanceof AbstractContainerScreen<?>)) return false;
+        if (flashbackScreen instanceof HorseInventoryScreen || flashbackScreen instanceof NautilusInventoryScreen) return false;
+        if (!PlaybackState.isRecordedReplay()) return false;
+
+        PlaybackState.Snapshot snapshot = PlaybackState.get();
+        if (snapshot == null) return false;
+        Entity camera = Minecraft.getInstance().getCameraEntity();
+        if (camera == null || camera.getId() != snapshot.localPlayerId()) return false;
+        return snapshot.state() == null || !brokenMenuTypes.contains(snapshot.state().menuType());
+    }
+
+    // for the automated test: the menu type on screen, null if nothing is drawn
+    public static Identifier shownMenuType() {
+        return screen != null && screenState != null ? screenState.menuType() : null;
+    }
+
+    public static Set<Identifier> brokenMenuTypes() {
+        return Set.copyOf(brokenMenuTypes);
     }
 
     // called at the end of Hud#extractHotbarAndDecorations, so only when the hotbar is shown
@@ -134,13 +180,18 @@ public class PhantomContainerRenderer {
         float partialTick = deltaTracker.getGameTimeDeltaPartialTick(false);
         float now = ticks + partialTick;
 
-        PossessedPlayerData viewerData = PossessedPlayerData.apply(minecraft);
+        PossessedPlayerData viewerData = PossessedPlayerData.apply(minecraft, state);
+        CreativeSandbox sandbox = null;
+        CursorType viewerCursor = graphics.pendingCursor;
         rendering = true;
         try {
+            if (screen instanceof CreativeModeInventoryScreen creative) sandbox = CreativeSandbox.enter(minecraft, creative, state.creative());
+
             if (graphics.guiWidth() != laidOutWidth || graphics.guiHeight() != laidOutHeight) {
                 laidOutWidth = graphics.guiWidth();
                 laidOutHeight = graphics.guiHeight();
                 screen.init(laidOutWidth, laidOutHeight);
+                if (sandbox != null) sandbox.afterInit();
             }
 
             if (appliedVersion != snapshot.version()) {
@@ -153,25 +204,32 @@ public class PhantomContainerRenderer {
                 appliedState = state;
                 appliedVersion = snapshot.version();
             }
+            // the creative slots belong to the viewer and are put back after every frame
+            if (sandbox != null) sandbox.fill(state);
 
             int mouseX = NO_MOUSE;
             int mouseY = NO_MOUSE;
+            float exactX = NO_MOUSE;
+            float exactY = NO_MOUSE;
             mouseShown = config.showMouse && mousePath != null;
             if (mouseShown) {
                 ActionContainerMouse.Point mouse = mouseAt(partialTick);
-                mouseX = screen.leftPos + Math.round(mouse.x());
-                mouseY = screen.topPos + Math.round(mouse.y());
+                exactX = ScreenOrigin.x(screen) + mouse.x();
+                exactY = ScreenOrigin.y(screen) + mouse.y();
+                mouseX = Math.round(exactX);
+                mouseY = Math.round(exactY);
             }
 
+            graphics.pendingCursor = CursorType.DEFAULT;
             screen.extractBackground(graphics, mouseX, mouseY, 0);
             screen.extractRenderState(graphics, mouseX, mouseY, 0);
 
-            if (!animator.isEmpty()) {
+            if (!animator.isEmpty() && screen instanceof AbstractContainerScreen<?> container) {
                 graphics.nextStratum();
                 graphics.pose().pushMatrix();
                 try {
-                    graphics.pose().translate(screen.leftPos, screen.topPos);
-                    animator.extract(graphics, minecraft.font, screen.getMenu(), now);
+                    graphics.pose().translate(container.leftPos, container.topPos);
+                    animator.extract(graphics, minecraft.font, menu, now);
                 } finally {
                     graphics.pose().popMatrix();
                 }
@@ -179,6 +237,8 @@ public class PhantomContainerRenderer {
 
             // vanilla draws the tooltip only for a real open screen
             if (isTooltipShown()) graphics.extractDeferredElements(mouseX, mouseY, partialTick);
+
+            if (mouseShown) drawCursor(graphics, minecraft, exactX, exactY);
 
             // only now that the container is on screen, never after an error
             if (config.hideOtherHud) OtherHudHider.enable();
@@ -189,14 +249,30 @@ public class PhantomContainerRenderer {
             discard();
         }
         finally {
+            graphics.pendingCursor = viewerCursor; // never change the viewer's real cursor
+            if (sandbox != null) sandbox.exit();
             if (viewerData != null) viewerData.restore();
             rendering = false;
             mouseShown = false;
         }
     }
 
+    // Flashback's cursor picture, placed with the precision of real pixels instead of gui pixels
+    private static void drawCursor(GuiGraphicsExtractor graphics, Minecraft minecraft, float x, float y) {
+        float scale = minecraft.getWindow().getGuiScale();
+        Identifier sprite = CursorSprites.fromCursorType(graphics.pendingCursor);
+        graphics.nextStratum();
+        graphics.pose().pushMatrix();
+        try {
+            graphics.pose().translate(x, y);
+            graphics.pose().scale(1 / scale, 1 / scale);
+            graphics.blitSprite(RenderPipelines.GUI_TEXTURED, sprite, -30, -30, 60, 60);
+        } finally {
+            graphics.pose().popMatrix();
+        }
+    }
+
     private static void updateData(ContainerState state) {
-        AbstractContainerMenu menu = screen.getMenu();
         int count = Math.min(state.data().length, menu.dataSlots.size());
         for (int i = 0; i < count; i++) {
             menu.setData(i, state.data()[i]);
@@ -206,10 +282,27 @@ public class PhantomContainerRenderer {
         if (screen instanceof BeaconScreen beacon) beacon.containerTick();
     }
 
+    // after the items: changing the input slot makes the menu rebuild (and empty) its recipe list
+    private static void updateRecipes(ContainerState state) {
+        StonecutterState stonecutter = state.stonecutter();
+        if (stonecutter == null || !(menu instanceof StonecutterMenu stonecutterMenu)) return;
+
+        stonecutterMenu.recipesForInput = new SelectableRecipe.SingleInputSet<>(stonecutter.options().stream()
+            .map(option -> new SelectableRecipe.SingleInputEntry<StonecutterRecipe>(
+                Ingredient.of(Items.STONE), // only the result is drawn
+                new SelectableRecipe<StonecutterRecipe>(option, Optional.empty())))
+            .toList());
+
+        if (screen instanceof StonecutterScreen stonecutterScreen) {
+            stonecutterScreen.scrollOffs = stonecutter.scrollOffs();
+            stonecutterScreen.startIndex = stonecutter.startIndex();
+        }
+    }
+
     // before the items: the trade slots look up the offers when they change
     private static void updateTrades(ContainerState state) {
         MerchantState merchant = state.merchant();
-        if (merchant == null || !(screen.getMenu() instanceof MerchantMenu menu)) return;
+        if (merchant == null || !(PhantomContainerRenderer.menu instanceof MerchantMenu menu)) return;
 
         menu.setOffers(merchant.offers().copy());
         menu.setXp(merchant.xp());
@@ -228,7 +321,7 @@ public class PhantomContainerRenderer {
     }
 
     private static void updateItems(ContainerState state, boolean animate, boolean mouseShown, float now) {
-        AbstractContainerMenu menu = screen.getMenu();
+        if (screen instanceof CreativeModeInventoryScreen) return; // filled every frame by the sandbox
         animator.finishAll(menu);
         updateTrades(state);
 
@@ -244,13 +337,16 @@ public class PhantomContainerRenderer {
             menu.getSlot(i).set(items.get(i).copy());
         }
         menu.setCarried(state.carried().copy());
+        updateRecipes(state);
+        // the lectern screen follows the menu through a listener
+        if (screen instanceof LecternScreen) menu.broadcastChanges();
 
-        if (animate) animator.plan(menu, oldItems, oldCarried, state, mouseShown, now);
+        if (animate && screen instanceof AbstractContainerScreen<?>) animator.plan(menu, oldItems, oldCarried, state, mouseShown, now);
         else animator.reset();
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})
-    private static AbstractContainerScreen<?> createScreen(Minecraft minecraft, ContainerState state) {
+    private static Screen createScreen(Minecraft minecraft, ContainerState state) {
         if (minecraft.player == null || minecraft.level == null) return null;
 
         laidOutWidth = -1;
@@ -260,7 +356,16 @@ public class PhantomContainerRenderer {
         // A separate player / inventory, so filling the slots never touches anyone's real inventory
         if (state.menuType().equals(ContainerState.PLAYER_INVENTORY)) {
             RemotePlayer owner = new RemotePlayer(minecraft.level, new GameProfile(UUID.randomUUID(), "replay_inventory"));
-            return new InventoryScreen(owner);
+            InventoryScreen inventoryScreen = new InventoryScreen(owner);
+            menu = inventoryScreen.getMenu();
+            return inventoryScreen;
+        }
+
+        if (state.menuType().equals(ContainerState.CREATIVE_INVENTORY)) {
+            if (state.creative() == null) return null;
+            CreativeModeInventoryScreen creative = CreativeSandbox.create(minecraft);
+            menu = creative.getMenu();
+            return creative;
         }
 
         MenuType<?> type = BuiltInRegistries.MENU.getValue(state.menuType());
@@ -276,11 +381,14 @@ public class PhantomContainerRenderer {
 
         try {
             Inventory inventory = new Inventory(minecraft.player, new EntityEquipment());
-            AbstractContainerMenu menu = type.create(state.containerId(), inventory);
-            Screen created = constructor.create(menu, inventory, state.title());
-            if (created instanceof AbstractContainerScreen<?> containerScreen) return containerScreen;
+            AbstractContainerMenu created = type.create(state.containerId(), inventory);
+            Screen result = constructor.create(created, inventory, state.title());
+            if (result instanceof AbstractContainerScreen<?> || result instanceof LecternScreen) {
+                menu = created;
+                return result;
+            }
 
-            FlashbackContainers.LOGGER.warn("Screen for {} is not a container screen: {}", state.menuType(), created.getClass().getName());
+            FlashbackContainers.LOGGER.warn("Screen for {} is not a container screen: {}", state.menuType(), result.getClass().getName());
         } catch (Throwable t) {
             FlashbackContainers.LOGGER.error("Could not create screen for menu type {}", state.menuType(), t);
         }
@@ -305,6 +413,7 @@ public class PhantomContainerRenderer {
     public static void discard() {
         // no screen.removed(): it was never opened, and removed() would touch the viewer's player
         screen = null;
+        menu = null;
         screenState = null;
         appliedState = null;
         appliedVersion = -1;

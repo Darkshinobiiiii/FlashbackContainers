@@ -9,10 +9,17 @@ import net.minecraft.world.item.ItemStack;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 // data = the menu's numeric fields (furnace flame and arrow, brewing time, enchantment costs...)
 // merchant = villager trades, null for everything else
-public record ContainerState(int containerId, Identifier menuType, Component title, List<ItemStack> items, ItemStack carried, int[] data, MerchantState merchant) {
+public record ContainerState(int containerId, Identifier menuType, Component title, List<ItemStack> items, ItemStack carried, int[] data, MerchantState merchant,
+                             Experience experience, StonecutterState stonecutter, CreativeState creative) {
+
+    // the recording player's xp: Flashback 0.50 does not apply it to the player you spectate
+    public record Experience(int level, float progress, int total) {}
+
+    public static final Identifier CREATIVE_INVENTORY = Identifier.fromNamespaceAndPath(FlashbackContainers.MOD_ID, "creative_inventory");
 
     // the E inventory has no MenuType, so it gets its own id
     public static final Identifier PLAYER_INVENTORY = Identifier.fromNamespaceAndPath(FlashbackContainers.MOD_ID, "player_inventory");
@@ -22,7 +29,7 @@ public record ContainerState(int containerId, Identifier menuType, Component tit
     private static final byte OPEN = 1;
 
     public ContainerState withData(int[] data) {
-        return new ContainerState(containerId, menuType, title, items, carried, data, merchant);
+        return new ContainerState(containerId, menuType, title, items, carried, data, merchant, experience, stonecutter, creative);
     }
 
     public boolean sameWindow(ContainerState other) {
@@ -30,14 +37,17 @@ public record ContainerState(int containerId, Identifier menuType, Component tit
             && containerId == other.containerId
             && menuType.equals(other.menuType)
             && title.equals(other.title)
-            && items.size() == other.items.size();
+            // switching creative tabs changes the number of slots, not the screen
+            && (items.size() == other.items.size() || menuType.equals(CREATIVE_INVENTORY));
     }
 
-    // items, cursor and trades: everything except the numeric fields
+    // items, cursor, trades and recipe list: everything except the numeric fields and xp
     public boolean sameItems(ContainerState other) {
-        if (!sameWindow(other)) return false;
+        if (!sameWindow(other) || items.size() != other.items.size()) return false;
         if (!ItemStack.matches(carried, other.carried)) return false;
         if (merchant == null ? other.merchant != null : !merchant.same(other.merchant)) return false;
+
+        if (!Objects.equals(stonecutter, other.stonecutter) || !Objects.equals(creative, other.creative)) return false;
 
         for (int i = 0; i < items.size(); i++) {
             if (!ItemStack.matches(items.get(i), other.items.get(i))) return false;
@@ -46,7 +56,7 @@ public record ContainerState(int containerId, Identifier menuType, Component tit
     }
 
     public boolean sameContents(ContainerState other) {
-        return sameItems(other) && Arrays.equals(data, other.data);
+        return sameItems(other) && Arrays.equals(data, other.data) && Objects.equals(experience, other.experience);
     }
 
     // null state = container closed
@@ -72,6 +82,17 @@ public record ContainerState(int containerId, Identifier menuType, Component tit
         writeData(buf, state.data);
         buf.writeBoolean(state.merchant != null);
         if (state.merchant != null) MerchantState.encode(buf, state.merchant);
+        // 0.6.0: xp, stonecutter recipes, creative screen
+        buf.writeBoolean(state.experience != null);
+        if (state.experience != null) {
+            buf.writeVarInt(state.experience.level());
+            buf.writeFloat(state.experience.progress());
+            buf.writeVarInt(state.experience.total());
+        }
+        buf.writeBoolean(state.stonecutter != null);
+        if (state.stonecutter != null) StonecutterState.encode(buf, state.stonecutter);
+        buf.writeBoolean(state.creative != null);
+        if (state.creative != null) CreativeState.encode(buf, state.creative);
     }
 
     public static ContainerState decode(RegistryFriendlyByteBuf buf) {
@@ -96,7 +117,12 @@ public record ContainerState(int containerId, Identifier menuType, Component tit
         int[] data = buf.readableBytes() > 0 ? readData(buf) : new int[0];
         MerchantState merchant = buf.readableBytes() > 0 && buf.readBoolean() ? MerchantState.decode(buf) : null;
 
-        return new ContainerState(containerId, menuType, title, List.copyOf(items), carried, data, merchant);
+        Experience experience = buf.readableBytes() > 0 && buf.readBoolean()
+            ? new Experience(buf.readVarInt(), buf.readFloat(), buf.readVarInt()) : null;
+        StonecutterState stonecutter = buf.readableBytes() > 0 && buf.readBoolean() ? StonecutterState.decode(buf) : null;
+        CreativeState creative = buf.readableBytes() > 0 && buf.readBoolean() ? CreativeState.decode(buf) : null;
+
+        return new ContainerState(containerId, menuType, title, List.copyOf(items), carried, data, merchant, experience, stonecutter, creative);
     }
 
     public static void writeData(RegistryFriendlyByteBuf buf, int[] data) {

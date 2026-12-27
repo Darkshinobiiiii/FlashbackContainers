@@ -10,7 +10,6 @@ import net.minecraft.world.level.GameType;
 // One rule: player data = the player the camera is in.
 // Screens read minecraft.player, which in a replay is the invisible viewer. While the phantom
 // screen is drawn, the viewer gets the possessed player's data, and gets its own back right after.
-// Flashback keeps the xp of the possessed player up to date for the hotbar.
 public class PossessedPlayerData {
 
     private final LocalPlayer viewer;
@@ -18,6 +17,7 @@ public class PossessedPlayerData {
     private final float progress;
     private final int total;
     private final boolean creative;
+    private final boolean mayBuild;
 
     private PossessedPlayerData(LocalPlayer viewer) {
         this.viewer = viewer;
@@ -25,18 +25,23 @@ public class PossessedPlayerData {
         this.progress = viewer.experienceProgress;
         this.total = viewer.totalExperience;
         this.creative = viewer.getAbilities().instabuild;
+        this.mayBuild = viewer.getAbilities().mayBuild;
     }
 
     // returns what to restore, or null if there is nothing to swap
-    public static PossessedPlayerData apply(Minecraft minecraft) {
+    public static PossessedPlayerData apply(Minecraft minecraft, ContainerState state) {
         LocalPlayer viewer = minecraft.player;
         if (viewer == null || !(minecraft.getCameraEntity() instanceof Player possessed) || possessed == viewer) return null;
 
         PossessedPlayerData saved = new PossessedPlayerData(viewer);
-        viewer.experienceLevel = possessed.experienceLevel;
-        viewer.experienceProgress = possessed.experienceProgress;
-        viewer.totalExperience = possessed.totalExperience;
-        viewer.getAbilities().instabuild = isCreative(minecraft, possessed);
+        // recorded values first: Flashback 0.50 does not give the spectated player their xp
+        ContainerState.Experience experience = state.experience();
+        viewer.experienceLevel = experience != null ? experience.level() : possessed.experienceLevel;
+        viewer.experienceProgress = experience != null ? experience.progress() : possessed.experienceProgress;
+        viewer.totalExperience = experience != null ? experience.total() : possessed.totalExperience;
+        viewer.getAbilities().instabuild = state.creative() != null || isCreative(minecraft, possessed);
+        // the lectern only has a "Take Book" button for players who may build
+        viewer.getAbilities().mayBuild = !isAdventure(minecraft, possessed);
         return saved;
     }
 
@@ -45,6 +50,13 @@ public class PossessedPlayerData {
         viewer.experienceProgress = progress;
         viewer.totalExperience = total;
         viewer.getAbilities().instabuild = creative;
+        viewer.getAbilities().mayBuild = mayBuild;
+    }
+
+    private static boolean isAdventure(Minecraft minecraft, Player player) {
+        ClientPacketListener connection = minecraft.getConnection();
+        PlayerInfo info = connection != null ? connection.getPlayerInfo(player.getUUID()) : null;
+        return info != null && info.getGameMode() == GameType.ADVENTURE;
     }
 
     // a remote player's game mode is only known from the player list

@@ -5,6 +5,8 @@
     "client": [
         "MixinAbstractContainerScreen",
         "MixinClientPacketListener",
+        "MixinCreativeModeInventoryScreen",
+        "MixinFakeScreenHudElement",
         "MixinGui",
         "MixinHud",
         "MixinInventoryScreen",

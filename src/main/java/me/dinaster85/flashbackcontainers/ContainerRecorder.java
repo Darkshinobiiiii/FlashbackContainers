@@ -7,7 +7,12 @@ import io.netty.buffer.Unpooled;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
+import net.minecraft.client.gui.screens.inventory.LecternScreen;
+import net.minecraft.client.gui.screens.inventory.StonecutterScreen;
+import net.minecraft.world.inventory.StonecutterMenu;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.gui.screens.inventory.MerchantScreen;
 import net.minecraft.world.inventory.MerchantMenu;
@@ -23,6 +28,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 import java.util.function.Consumer;
 
@@ -37,7 +43,7 @@ public class ContainerRecorder {
     private static int ticksSinceWrite = 0;
 
     private static final TreeMap<Float, ActionContainerMouse.Point> frameMouse = new TreeMap<>(); // partial tick -> mouse
-    private static ActionContainerMouse.Point lastTickMouse;
+    private static ActionContainerMouse.Point lastTickMouse; // position at the end of the previous tick
 
     // set on the first error, also from Flashback's writer thread
     private static volatile boolean disabled = false;
@@ -81,7 +87,7 @@ public class ContainerRecorder {
         }
         if (!recorder.readyToWrite()) return;
 
-        AbstractContainerScreen<?> screen = findScreen(minecraft);
+        Screen screen = findScreen(minecraft);
         ContainerState now = capture(minecraft, screen);
         ticksSinceWrite++;
 
@@ -90,7 +96,9 @@ public class ContainerRecorder {
         else if (now == null) itemsChanged = lastWritten != null;
         else itemsChanged = !now.sameItems(lastWritten);
 
-        if (itemsChanged || ticksSinceWrite >= HEARTBEAT_TICKS) {
+        boolean experienceChanged = now != null && lastWritten != null && !Objects.equals(now.experience(), lastWritten.experience());
+
+        if (itemsChanged || experienceChanged || ticksSinceWrite >= HEARTBEAT_TICKS) {
             submit(minecraft, recorder, ActionContainerState.INSTANCE, buf -> ContainerState.encode(buf, now));
             lastWritten = now;
             wroteAnything = true;
@@ -113,7 +121,7 @@ public class ContainerRecorder {
         Recorder recorder = Flashback.RECORDER;
         if (recorder == null || Flashback.isInReplay() || minecraft.player == null || !recorder.readyToWrite()) return;
 
-        AbstractContainerScreen<?> screen = findScreen(minecraft);
+        Screen screen = findScreen(minecraft);
         if (screen != null) frameMouse.put(partialTick, mousePosition(minecraft, screen));
     }
 
@@ -148,65 +156,63 @@ public class ContainerRecorder {
         });
     }
 
-    // Same as Flashback does for the player: "local player updates per second" / 20 steps per tick,
-    // each point taken from the frames around it. 20 updates = start and end of the tick only.
-    private static void writeMouse(Minecraft minecraft, Recorder recorder, ActionContainerMouse.Point end) {
-        ActionContainerMouse.Point start = lastTickMouse != null ? lastTickMouse : end;
-        int steps = Math.max(1, Flashback.getConfig().recording.localPlayerUpdatesPerSecond / 20);
+    // Same as Flashback does for the player: "local player updates per second" / 20 steps per tick.
+    // Every sample is placed at the moment it was taken. The position read while ticking belongs to the
+    // current frame, which is already partialTick past the end of the tick: treating it as the end of
+    // the tick made the cursor speed up and slow down, more so at low frame rates.
+    private static void writeMouse(Minecraft minecraft, Recorder recorder, ActionContainerMouse.Point current) {
+        float partialTick = Math.clamp(minecraft.getDeltaTracker().getGameTimeDeltaPartialTick(true), 0, 1);
+        TreeMap<Float, ActionContainerMouse.Point> samples = new TreeMap<>(frameMouse);
+        samples.put(1 + partialTick, current);
+        samples.put(0f, lastTickMouse != null ? lastTickMouse : samples.firstEntry().getValue());
 
+        int steps = Math.max(1, Flashback.getConfig().recording.localPlayerUpdatesPerSecond / 20);
         List<ActionContainerMouse.Point> points = new ArrayList<>(steps + 1);
         for (int i = 0; i <= steps; i++) {
             float time = (float) i / steps;
-
-            float fromTime = 0;
-            ActionContainerMouse.Point from = start;
-            Map.Entry<Float, ActionContainerMouse.Point> before = frameMouse.floorEntry(time);
-            if (before != null) {
-                fromTime = before.getKey();
-                from = before.getValue();
-            }
-
-            float toTime = 1;
-            ActionContainerMouse.Point to = end;
-            Map.Entry<Float, ActionContainerMouse.Point> after = frameMouse.ceilingEntry(Math.nextUp(time));
-            if (after != null) {
-                toTime = after.getKey();
-                to = after.getValue();
-            }
-
-            float t = toTime > fromTime ? (time - fromTime) / (toTime - fromTime) : 1;
-            t = Math.clamp(t, 0, 1);
-            points.add(new ActionContainerMouse.Point(from.x() + (to.x() - from.x()) * t, from.y() + (to.y() - from.y()) * t));
+            Map.Entry<Float, ActionContainerMouse.Point> from = samples.floorEntry(time);
+            Map.Entry<Float, ActionContainerMouse.Point> to = samples.ceilingEntry(time);
+            float length = to.getKey() - from.getKey();
+            float t = length > 0 ? (time - from.getKey()) / length : 0;
+            points.add(new ActionContainerMouse.Point(
+                from.getValue().x() + (to.getValue().x() - from.getValue().x()) * t,
+                from.getValue().y() + (to.getValue().y() - from.getValue().y()) * t));
         }
 
-        lastTickMouse = end;
+        lastTickMouse = points.getLast();
         frameMouse.clear();
 
         submit(minecraft, recorder, ActionContainerMouse.INSTANCE, buf -> ActionContainerMouse.encode(buf, points));
     }
 
-    private static ActionContainerMouse.Point mousePosition(Minecraft minecraft, AbstractContainerScreen<?> screen) {
-        float x = (float) (minecraft.mouseHandler.getScaledXPos(minecraft.getWindow()) - screen.leftPos);
-        float y = (float) (minecraft.mouseHandler.getScaledYPos(minecraft.getWindow()) - screen.topPos);
+    private static ActionContainerMouse.Point mousePosition(Minecraft minecraft, Screen screen) {
+        float x = (float) (minecraft.mouseHandler.getScaledXPos(minecraft.getWindow()) - ScreenOrigin.x(screen));
+        float y = (float) (minecraft.mouseHandler.getScaledYPos(minecraft.getWindow()) - ScreenOrigin.y(screen));
         return new ActionContainerMouse.Point(x, y);
     }
 
-    private static AbstractContainerScreen<?> findScreen(Minecraft minecraft) {
+    private static Screen findScreen(Minecraft minecraft) {
         AbstractContainerMenu menu = minecraft.player.containerMenu;
         if (menu == null) menu = minecraft.player.inventoryMenu;
 
-        if (minecraft.gui.screen() instanceof AbstractContainerScreen<?> screen && screen.getMenu() == menu) return screen;
+        Screen open = minecraft.gui.screen();
+        // the creative screen has its own menu, the player's stays the inventory
+        if (open instanceof CreativeModeInventoryScreen) return menu == minecraft.player.inventoryMenu ? open : null;
+        if (open instanceof AbstractContainerScreen<?> screen && screen.getMenu() == menu) return screen;
+        // the lectern is a book screen, not a container screen
+        if (open instanceof LecternScreen lectern && lectern.getMenu() == menu) return lectern;
         return null;
     }
 
-    private static ContainerState capture(Minecraft minecraft, AbstractContainerScreen<?> screen) {
+    private static ContainerState capture(Minecraft minecraft, Screen screen) {
         AbstractContainerMenu menu = minecraft.player.containerMenu;
 
         // No server container open. Closing is caught here too: whoever closes it,
         // containerMenu goes back to inventoryMenu. The E inventory is client-only, so check the screen.
         if (menu == null || menu == minecraft.player.inventoryMenu || menu.containerId == 0) {
+            if (screen instanceof CreativeModeInventoryScreen creative) return captureCreative(minecraft, creative);
             if (screen instanceof InventoryScreen) {
-                return snapshot(minecraft.player.inventoryMenu, 0, ContainerState.PLAYER_INVENTORY, screen.getTitle());
+                return snapshot(minecraft, minecraft.player.inventoryMenu, 0, ContainerState.PLAYER_INVENTORY, screen.getTitle(), null, null, null);
             }
             return null;
         }
@@ -215,24 +221,43 @@ public class ContainerRecorder {
         try {
             type = menu.getType();
         } catch (UnsupportedOperationException e) {
-            return null; // horse inventory and such, no MenuType
+            return null; // horse inventory and such, no MenuType: Flashback shows those itself
         }
         Identifier typeId = BuiltInRegistries.MENU.getKey(type);
         if (typeId == null) return null;
 
         Component title = screen != null ? screen.getTitle() : Component.empty();
-        ContainerState state = snapshot(menu, menu.containerId, typeId, title);
-        if (!(menu instanceof MerchantMenu merchantMenu)) return state;
 
-        // the selected trade and the scroll position only exist on the screen
-        int selected = screen instanceof MerchantScreen merchantScreen ? merchantScreen.shopItem : 0;
-        int scroll = screen instanceof MerchantScreen merchantScreen ? merchantScreen.scrollOff : 0;
-        MerchantState merchant = new MerchantState(merchantMenu.getOffers().copy(), merchantMenu.getTraderXp(), merchantMenu.getTraderLevel(),
-                                                   merchantMenu.showProgressBar(), merchantMenu.canRestock(), selected, scroll);
-        return new ContainerState(state.containerId(), typeId, title, state.items(), state.carried(), state.data(), merchant);
+        MerchantState merchant = null;
+        if (menu instanceof MerchantMenu merchantMenu) {
+            // the selected trade and the scroll position only exist on the screen
+            int selected = screen instanceof MerchantScreen merchantScreen ? merchantScreen.shopItem : 0;
+            int scroll = screen instanceof MerchantScreen merchantScreen ? merchantScreen.scrollOff : 0;
+            merchant = new MerchantState(merchantMenu.getOffers().copy(), merchantMenu.getTraderXp(), merchantMenu.getTraderLevel(),
+                                         merchantMenu.showProgressBar(), merchantMenu.canRestock(), selected, scroll);
+        }
+
+        StonecutterState stonecutter = null;
+        if (menu instanceof StonecutterMenu stonecutterMenu) {
+            float scrollOffs = screen instanceof StonecutterScreen s ? s.scrollOffs : 0;
+            int startIndex = screen instanceof StonecutterScreen s ? s.startIndex : 0;
+            stonecutter = new StonecutterState(stonecutterMenu.getVisibleRecipes().entries().stream()
+                .map(entry -> entry.recipe().optionDisplay()).toList(), scrollOffs, startIndex);
+        }
+
+        return snapshot(minecraft, menu, menu.containerId, typeId, title, merchant, stonecutter, null);
     }
 
-    private static ContainerState snapshot(AbstractContainerMenu menu, int containerId, Identifier typeId, Component title) {
+    private static ContainerState captureCreative(Minecraft minecraft, CreativeModeInventoryScreen screen) {
+        Identifier tab = BuiltInRegistries.CREATIVE_MODE_TAB.getKey(CreativeModeInventoryScreen.selectedTab);
+        if (tab == null) return null;
+        String search = screen.searchBox != null ? screen.searchBox.getValue() : "";
+        return snapshot(minecraft, screen.getMenu(), 0, ContainerState.CREATIVE_INVENTORY, screen.getTitle(),
+                        null, null, new CreativeState(tab, screen.scrollOffs, search));
+    }
+
+    private static ContainerState snapshot(Minecraft minecraft, AbstractContainerMenu menu, int containerId, Identifier typeId,
+                                           Component title, MerchantState merchant, StonecutterState stonecutter, CreativeState creative) {
         List<ItemStack> items = new ArrayList<>(menu.slots.size());
         for (Slot slot : menu.slots) {
             items.add(slot.getItem().copy());
@@ -243,6 +268,10 @@ public class ContainerRecorder {
             data[i] = menu.dataSlots.get(i).get();
         }
 
-        return new ContainerState(containerId, typeId, title, List.copyOf(items), menu.getCarried().copy(), data, null);
+        ContainerState.Experience experience = new ContainerState.Experience(
+            minecraft.player.experienceLevel, minecraft.player.experienceProgress, minecraft.player.totalExperience);
+
+        return new ContainerState(containerId, typeId, title, List.copyOf(items), menu.getCarried().copy(), data,
+                                  merchant, experience, stonecutter, creative);
     }
 }

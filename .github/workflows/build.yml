@@ -29,14 +29,7 @@ jobs:
         run: |
           mkdir -p ci-out
           chmod +x gradlew
-          FB=$(curl -sfG https://api.modrinth.com/v2/project/flashback/version --data-urlencode 'game_versions=["26.3"]' | tee ci-out/flashback.json | jq -r '.[0].id')
-          jq -r '.[] | "\(.id) \(.version_number) \(.date_published)"' ci-out/flashback.json > ci-out/flashback-versions.txt
-          rm ci-out/flashback.json
-          ./gradlew build --stacktrace -Pflashback_version="$FB" 2>&1 | tee ci-out/build.log
-
-      - name: Inspect Minecraft signatures
-        if: always()
-        run: bash .github/scripts/inspect.sh
+          ./gradlew build --stacktrace 2>&1 | tee ci-out/build.log
 
       - name: Publish results
         if: always()
