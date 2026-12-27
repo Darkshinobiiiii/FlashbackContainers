@@ -20,6 +20,23 @@ loom {
     }
 }
 
+// In-game test: ./gradlew runClientGameTest (src/gametest)
+fabricApi {
+    configureTests {
+        createSourceSet = true
+        modId = "flashback_containers_test"
+        enableGameTests = false
+        enableClientGameTests = true
+        eula = true
+    }
+}
+
+loom.runs.matching { it.name == "clientGameTest" }.configureEach {
+    // the replay runs on Flashback's own server, which the test framework's packet sync does not know
+    vmArg "-Dfabric.client.gametest.disableNetworkSynchronizer=true"
+    vmArg "-Dmixin.debug.countInjections=true"
+}
+
 repositories {
     maven {
         name = 'Modrinth'
@@ -43,6 +60,11 @@ dependencies {
     implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 
     compileOnly("maven.modrinth:flashback:${project.flashback_version}") {
+        transitive = false
+    }
+
+    // only for the development client and the in-game test
+    runtimeOnly("maven.modrinth:flashback:${project.flashback_version}") {
         transitive = false
     }
 

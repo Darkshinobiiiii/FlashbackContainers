@@ -1,0 +1,12 @@
+{
+    "schemaVersion": 1,
+    "id": "flashback_containers_test",
+    "version": "1",
+    "name": "Flashback Containers Test",
+    "environment": "client",
+    "entrypoints": {
+        "fabric-client-gametest": [
+            "me.dinaster85.flashbackcontainers.test.ReplayTest"
+        ]
+    }
+}

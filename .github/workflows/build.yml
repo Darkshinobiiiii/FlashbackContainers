@@ -31,6 +31,19 @@ jobs:
           chmod +x gradlew
           ./gradlew build --stacktrace 2>&1 | tee ci-out/build.log
 
+      - name: In-game test (record, replay, screenshot)
+        shell: bash
+        timeout-minutes: 15
+        run: xvfb-run -a -s "-screen 0 1280x720x24" ./gradlew runClientGameTest --stacktrace 2>&1 | tee ci-out/test.log
+
+      - name: Collect screenshots and logs
+        if: always()
+        run: |
+          mkdir -p ci-out/screenshots
+          find . -name '*.png' -path '*screenshots*' -not -path './ci-out/*' -exec cp {} ci-out/screenshots/ \;
+          find . -name latest.log -path '*run*' -exec cp {} ci-out/client.log \;
+          mogrify -resize '854x>' ci-out/screenshots/*.png 2>/dev/null || true
+
       - name: Publish results
         if: always()
         env:
