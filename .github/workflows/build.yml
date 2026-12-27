@@ -1,0 +1,52 @@
+name: build
+
+on:
+  push:
+    branches: [main, "26.1.2"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build
+        shell: bash
+        run: |
+          mkdir -p ci-out
+          chmod +x gradlew
+          FB=$(curl -sfG https://api.modrinth.com/v2/project/flashback/version --data-urlencode 'game_versions=["26.3"]' | tee ci-out/flashback.json | jq -r '.[0].id')
+          jq -r '.[] | "\(.id) \(.version_number) \(.date_published)"' ci-out/flashback.json > ci-out/flashback-versions.txt
+          rm ci-out/flashback.json
+          ./gradlew build --stacktrace -Pflashback_version="$FB" 2>&1 | tee ci-out/build.log
+
+      - name: Inspect Minecraft signatures
+        if: always()
+        run: bash .github/scripts/inspect.sh
+
+      - name: Publish results
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp build/libs/*.jar ci-out/ 2>/dev/null || true
+          echo "$GITHUB_SHA ${{ job.status }}" > ci-out/sha.txt
+          cd ci-out
+          git init -q -b results
+          git add -A
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "results for $GITHUB_SHA"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:ci-results-${GITHUB_REF_NAME}"
