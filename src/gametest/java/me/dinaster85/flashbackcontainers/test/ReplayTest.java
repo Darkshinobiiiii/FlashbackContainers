@@ -4,10 +4,12 @@ import com.moulberry.flashback.Flashback;
 import com.moulberry.flashback.playback.ReplayPlayer;
 import com.moulberry.flashback.playback.ReplayServer;
 import me.dinaster85.flashbackcontainers.PhantomContainerRenderer;
+import me.dinaster85.flashbackcontainers.PlaybackState;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
@@ -24,6 +26,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 // Records a session with every kind of screen the mod handles, then opens the replay,
@@ -120,8 +123,8 @@ public class ReplayTest implements FabricClientGameTest {
 
     private void replay(ClientGameTestContext context, Path replay) {
         context.runOnClient(minecraft -> Flashback.openReplayWorld(replay));
-        context.waitFor(minecraft -> Flashback.isInReplay() && minecraft.level != null && minecraft.player != null
-            && minecraft.getSingleplayerServer() instanceof ReplayServer, 1200);
+        await(context, "replay_world", minecraft -> Flashback.isInReplay() && minecraft.level != null && minecraft.player != null
+            && minecraft.getSingleplayerServer() instanceof ReplayServer);
         context.waitTicks(100);
 
         context.runOnClient(minecraft -> {
@@ -134,13 +137,14 @@ public class ReplayTest implements FabricClientGameTest {
                 }
             });
         });
-        context.waitFor(minecraft -> minecraft.getCameraEntity() != minecraft.player, 600);
+        await(context, "spectating", minecraft -> minecraft.getCameraEntity() != minecraft.player);
         context.runOnClient(minecraft -> ((ReplayServer) minecraft.getSingleplayerServer()).replayPaused = false);
 
         for (String id : SCREENS) {
-            context.waitFor(minecraft -> id.equals(String.valueOf(PhantomContainerRenderer.shownMenuType())), 1200);
+            String name = id.substring(id.indexOf(':') + 1);
+            await(context, name, minecraft -> id.equals(String.valueOf(PhantomContainerRenderer.shownMenuType())));
             context.waitTicks(20);
-            context.takeScreenshot("replay_" + id.substring(id.indexOf(':') + 1));
+            context.takeScreenshot("replay_" + name);
             System.out.println("[replay test] shown: " + id);
         }
 
@@ -155,6 +159,33 @@ public class ReplayTest implements FabricClientGameTest {
             minecraft.gui.setScreen(new TitleScreen());
         });
         System.out.println("[replay test] PASSED");
+    }
+
+    // waitFor() that says what the game was doing when it gave up
+    private void await(ClientGameTestContext context, String what, Predicate<Minecraft> condition) {
+        for (int i = 0; i < 1200; i++) {
+            if (context.computeOnClient(condition::test)) return;
+            if (i % 200 == 100) System.out.println("[replay test] waiting for " + what + ": " + context.computeOnClient(ReplayTest::describe));
+            context.waitTick();
+        }
+        String state = context.computeOnClient(ReplayTest::describe);
+        context.takeScreenshot("timeout_" + what);
+        throw new AssertionError("Timed out waiting for " + what + ": " + state);
+    }
+
+    private static String describe(Minecraft minecraft) {
+        PlaybackState.Snapshot snapshot = PlaybackState.get();
+        String state = "inReplay=" + Flashback.isInReplay()
+            + " screen=" + (minecraft.gui.screen() == null ? null : minecraft.gui.screen().getClass().getSimpleName())
+            + " level=" + (minecraft.level != null) + " player=" + (minecraft.player != null)
+            + " camera=" + (minecraft.getCameraEntity() == null ? null : minecraft.getCameraEntity().getId())
+            + " server=" + (minecraft.getSingleplayerServer() == null ? null : minecraft.getSingleplayerServer().getClass().getSimpleName())
+            + " recorded=" + (snapshot == null ? null : snapshot.state() == null ? "closed" : snapshot.state().menuType())
+            + " shown=" + PhantomContainerRenderer.shownMenuType();
+        if (minecraft.getSingleplayerServer() instanceof ReplayServer server) {
+            state += " tick=" + server.getReplayTick() + "/" + server.getTotalReplayTicks() + " paused=" + server.replayPaused;
+        }
+        return state;
     }
 
     private String at(String command, int x, int y, int z) {
