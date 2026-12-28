@@ -103,3 +103,24 @@
 
 ### Known issues
 - In replays, subtitles are drawn over JEI's panel next to a container; in game they are under it.
+
+
+## 0.6.0
+
+### Changed
+- For Minecraft 26.3 with Flashback 0.50.0 or newer. Flashback 0.50 records screens itself; in replays
+  recorded with this addon its container screen is now replaced by the addon's, instead of both being
+  drawn on top of each other.
+
+### Fixed
+- Jittery cursor: only one cursor is drawn, the mouse is recorded at the moment it was read, playback
+  no longer freezes and jumps between ticks, and the cursor is placed with real-pixel precision.
+- Stonecutter: the grid of possible results is recorded and shown.
+- Lectern screens are shown.
+- Enchanting and anvil screens use the recorded xp level.
+
+### Added
+- The creative inventory: tab, scroll position, search text and items.
+
+### Known issues
+- With JEI installed, subtitles in a replay are drawn over JEI's panel next to a container.

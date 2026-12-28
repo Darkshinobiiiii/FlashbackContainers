@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main, "26.1.2"]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -34,13 +34,28 @@ jobs:
       - name: Install software OpenGL and Vulkan
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb libgl1-mesa-dri libglx-mesa0 libegl1 mesa-vulkan-drivers mesa-utils
-          xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX" glxinfo -B > ci-out/glxinfo.txt 2>&1 || true
+          sudo apt-get install -y xvfb libgl1-mesa-dri libglx-mesa0 libegl1 mesa-vulkan-drivers
 
       - name: In-game test (record, replay, screenshot)
         shell: bash
         timeout-minutes: 15
         run: xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX" ./gradlew runClientGameTest --stacktrace 2>&1 | tee ci-out/test.log
+
+      - name: Publish the jar to Releases
+        if: success() && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          VERSION=$(grep '^mod_version=' gradle.properties | cut -d= -f2)
+          JAR="build/libs/flashback-containers-$VERSION.jar"
+          awk -v title="## $VERSION" 'index($0, title) == 1 {p=1; next} /^## / {p=0} p' CHANGELOG.md > notes.md
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            gh release upload "v$VERSION" "$JAR" --clobber
+            gh release edit "v$VERSION" --notes-file notes.md
+          else
+            gh release create "v$VERSION" "$JAR" --target "$GITHUB_SHA" --title "Flashback Containers $VERSION (Minecraft 26.3)" --notes-file notes.md
+          fi
 
       - name: Collect screenshots and logs
         if: always()

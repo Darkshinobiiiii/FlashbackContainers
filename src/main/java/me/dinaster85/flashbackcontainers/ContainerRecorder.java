@@ -196,8 +196,10 @@ public class ContainerRecorder {
         if (menu == null) menu = minecraft.player.inventoryMenu;
 
         Screen open = minecraft.gui.screen();
-        // the creative screen has its own menu, the player's stays the inventory
-        if (open instanceof CreativeModeInventoryScreen) return menu == minecraft.player.inventoryMenu ? open : null;
+        // the creative screen makes its own menu the player's open one
+        if (open instanceof CreativeModeInventoryScreen creative) {
+            return menu == creative.getMenu() || menu == minecraft.player.inventoryMenu ? open : null;
+        }
         if (open instanceof AbstractContainerScreen<?> screen && screen.getMenu() == menu) return screen;
         // the lectern is a book screen, not a container screen
         if (open instanceof LecternScreen lectern && lectern.getMenu() == menu) return lectern;
