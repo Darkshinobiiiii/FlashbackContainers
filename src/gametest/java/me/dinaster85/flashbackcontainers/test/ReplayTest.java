@@ -122,7 +122,9 @@ public class ReplayTest implements FabricClientGameTest {
     }
 
     private void replay(ClientGameTestContext context, Path replay) {
-        context.runOnClient(minecraft -> Flashback.openReplayWorld(replay));
+        // Queued, not called: inside a test task the framework postpones world loading,
+        // and Flashback's "make this a replay server" flag is gone by then
+        context.runOnClient(minecraft -> minecraft.schedule(() -> Flashback.openReplayWorld(replay)));
         await(context, "replay_world", minecraft -> Flashback.isInReplay() && minecraft.level != null && minecraft.player != null
             && minecraft.getSingleplayerServer() instanceof ReplayServer);
         context.waitTicks(100);
